@@ -1,81 +1,44 @@
-# Stage 1: Build the Go application
-FROM golang:1.19-alpine AS builder
+// Dockerfile
+FROM golang:1.21-alpine AS builder
 
-# Install necessary packages
-RUN apk add --no-cache git gcc musl-dev
-
-# Set work directory
 WORKDIR /app
 
-# Copy go.mod and go.sum files
-COPY go.mod go.sum ./
+# Install git and build dependencies
+RUN apk add --no-cache git build-base
 
 # Download dependencies
+COPY go.mod ./
 RUN go mod download
 
-# Copy the source code for the cmd/server application
-COPY main.go ./cmd/server/
+# Copy source code
+COPY . .
 
-# Build the Go app
-RUN CGO_ENABLED=1 GOOS=linux go build -o multimedia-sys ./cmd/server/main.go
+# Build
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /app/bin/server ./cmd/server
 
-# Stage 2: Build Nginx with RTMP module
-FROM alpine:3.16 AS nginx-builder
+# Final stage
+FROM alpine:latest
 
-# Install dependencies for building Nginx and RTMP module
-RUN apk add --no-cache --virtual .build-deps \
-    build-base \
-    openssl-dev \
-    pcre-dev \
-    zlib-dev \
-    git \
-    curl \
-    tar
+WORKDIR /app
 
-# Clone the nginx-rtmp-module repository
-RUN git clone https://github.com/arut/nginx-rtmp-module.git /tmp/nginx-rtmp-module
+# Install ca-certificates for HTTPS requests
+RUN apk --no-cache add ca-certificates
 
-# Download and extract Nginx source
-RUN curl -SL http://nginx.org/download/nginx-1.19.3.tar.gz -o /tmp/nginx-1.19.3.tar.gz \
-    && tar -zxvf /tmp/nginx-1.19.3.tar.gz -C /tmp \
-    && cd /tmp/nginx-1.19.3 \
-    && ./configure --with-http_ssl_module --add-module=/tmp/nginx-rtmp-module \
-    && make \
-    && make install
+# Copy binary from builder
+COPY --from=builder /app/bin/server /app/server
 
-# Stage 3: Final image
-FROM alpine:3.16
+# Copy config files if any
+COPY --from=builder /app/config /app/config
 
-# Install necessary packages: FFmpeg, Nginx, and other tools
-RUN apk add --no-cache \
-    ffmpeg \
-    bash \
-    libc6-compat \
-    ca-certificates \
-    openssl \
-    curl \
-    tini
+# Create non-root user
+RUN addgroup -g 1001 -S app && \
+    adduser -S -u 1001 -G app app
 
-# Copy the compiled Nginx from nginx-builder
-COPY --from=nginx-builder /usr/local/nginx /usr/local/nginx
+# Change ownership to non-root user
+RUN chown -R app:app /app
 
-# Copy the Go application from builder
-COPY --from=builder /app/multimedia-sys /usr/local/bin/multimedia-sys
+USER app
 
-# Copy Nginx configuration
-COPY nginx.conf /usr/local/nginx/conf/nginx.conf
+EXPOSE 8080
 
-# Create necessary directories for HLS and video storage
-RUN mkdir -p /tmp/hls /mnt/nas/videos /run/nginx
-
-# Expose RTMP and HTTP ports
-EXPOSE 1935 80 8080
-
-# Use Tini as the entrypoint for better signal handling
-ENTRYPOINT ["/sbin/tini", "--"]
-
-# Start Nginx and the Go application using a supervisord-like script
-COPY scripts/start.sh /start.sh
-RUN chmod +x /start.sh
-
-CMD ["/start.sh"]
+CMD ["/app/server"]

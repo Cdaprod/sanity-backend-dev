@@ -1,0 +1,36 @@
+// docker-compose.override.yaml
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: builder
+    environment:
+      - GO_ENV=development
+      - DEBUG=true
+    volumes:
+      - .:/app
+      - go-mod-cache:/go/pkg/mod
+    command: ["go", "run", "./cmd/server"]
+    ports:
+      - "8080:8080"
+      - "2345:2345"  # delve debugger port
+    security_opt:
+      - "seccomp:unconfined"
+    cap_add:
+      - SYS_PTRACE
+    
+  # Development tools
+  dev-tools:
+    image: golang:1.21
+    volumes:
+      - .:/app
+      - go-mod-cache:/go/pkg/mod
+    working_dir: /app
+    environment:
+      - GO_ENV=development
+      - GOFLAGS=-mod=vendor
+    command: ["tail", "-f", "/dev/null"]
+
+volumes:
+  go-mod-cache:
